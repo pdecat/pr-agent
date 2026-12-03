@@ -67,6 +67,23 @@ Consequently, we dynamically adjust the context window based on the code's struc
 To prevent overwhelming the model with excessive context, we impose a limit on the number of lines searched when identifying the enclosing component.
 This balance allows for comprehensive understanding while maintaining efficiency and limiting context token usage.
 
+## Whole-file context
+
+Some changes cannot be judged from the lines around them: a setting changed in one place of a file is consumed
+by a rule a few hundred lines away. For such repositories, `full_file_context_max_lines` sends every modified file
+of at most that many lines whole, instead of extending its hunks with `patch_extra_lines_before` and
+`patch_extra_lines_after` (which are capped at 10 lines each).
+
+- It is off by default (`0`). A repository opts in from the `[config]` section of its root `.pr_agent.toml`.
+- Dynamic context is not applied to a file sent whole, and files matching `patch_extension_skip_types` keep their
+  hunk-only patch.
+- Added and deleted files are unaffected: their patch already carries the whole file.
+- When the whole files do not fit the token budget, PR-Agent falls back to the regular patch extension, then to
+  the usual [compression strategy](compression_strategy.md), so a large PR is never reviewed with less context than
+  without the option.
+- It applies to every command that builds a diff (`/review`, `/describe`, `/improve`...), so it raises the input
+  tokens of each of them.
+
 ## Appendix - relevant configuration options
 
 ```toml
@@ -76,4 +93,5 @@ allow_dynamic_context=true                  # Allow dynamic context extension
 max_extra_lines_before_dynamic_context = 10 # will try to include up to X extra lines before the hunk in the patch, until we reach an enclosing function or class
 patch_extra_lines_before = 5                # Number of extra lines (+3 default ones) to include before each hunk in the patch
 patch_extra_lines_after = 1                 # Number of extra lines (+3 default ones) to include after each hunk in the patch
+full_file_context_max_lines = 0             # Send a modified file whole when it has at most this many lines (0 = off)
 ```

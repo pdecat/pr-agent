@@ -104,6 +104,7 @@ See [Configuration options](../usage-guide/configuration_options.md#global-confi
 | `max_extra_lines_before_dynamic_context` | 10 | will try to include up to 10 extra lines before the hunk in the patch, until we reach an enclosing function or class |
 | `patch_extra_lines_before` | 5 | Number of extra lines (+3 default ones) to include before each hunk in the patch |
 | `patch_extra_lines_after` | 1 | Number of extra lines (+3 default ones) to include after each hunk in the patch |
+| `full_file_context_max_lines` | 0 | Send a modified file whole when it has at most this many lines; 0 disables. See docs/docs/core-abilities/dynamic_context.md |
 | `secret_provider` | "" | "" (disabled), "google_cloud_storage", or "aws_secrets_manager" for secure secret management |
 | `cli_mode` | false |  |
 | `output_relevant_configurations` | false |  |

@@ -59,7 +59,13 @@ def to_hunk_only_patch(patch_str: str) -> str:
 
 
 def extend_patch(original_file_str, patch_str, patch_extra_lines_before=0,
-                 patch_extra_lines_after=0, filename: str = "", new_file_str="") -> str:
+                 patch_extra_lines_after=0, filename: str = "", new_file_str="",
+                 allow_dynamic_context: bool | None = None) -> str:
+    """Extend each hunk of ``patch_str`` with context lines read from ``original_file_str``.
+
+    ``allow_dynamic_context`` overrides ``config.allow_dynamic_context`` when not None. Whole-file
+    context passes False, since dynamic context would stop the extension at the enclosing section.
+    """
     if not patch_str or (patch_extra_lines_before == 0 and patch_extra_lines_after == 0) or not original_file_str:
         return patch_str
 
@@ -73,7 +79,8 @@ def extend_patch(original_file_str, patch_str, patch_extra_lines_before=0,
 
     try:
         extended_patch_str = process_patch_lines(patch_str, original_file_str,
-                                                 patch_extra_lines_before, patch_extra_lines_after, new_file_str)
+                                                 patch_extra_lines_before, patch_extra_lines_after, new_file_str,
+                                                 allow_dynamic_context=allow_dynamic_context)
     except Exception as e:
         get_logger().warning(f"Failed to extend patch: {e}", artifact={"traceback": traceback.format_exc()})
         return patch_str
@@ -103,8 +110,9 @@ def should_skip_patch(filename):
 
 
 def process_patch_lines(patch_str, original_file_str, patch_extra_lines_before, patch_extra_lines_after,
-                        new_file_str=""):
-    allow_dynamic_context = get_settings().config.allow_dynamic_context
+                        new_file_str="", allow_dynamic_context: bool | None = None):
+    if allow_dynamic_context is None:
+        allow_dynamic_context = get_settings().config.allow_dynamic_context
     patch_extra_lines_before_dynamic = get_settings().config.max_extra_lines_before_dynamic_context
 
     file_original_lines = split_diff_lines(original_file_str)

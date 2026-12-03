@@ -12,6 +12,7 @@ import openai
 
 from pr_agent.algo.file_filter import filter_ignored
 from pr_agent.algo.git_patch_processing import (
+    decode_if_bytes,
     decouple_and_convert_to_hunks_with_lines_numbers,
     extend_patch,
     handle_patch_deletions,
@@ -220,6 +221,40 @@ def cap_and_log_extra_lines(value, direction) -> int:
     return value
 
 
+def get_full_file_context_max_lines() -> int:
+    """Return ``config.full_file_context_max_lines``, the size up to which a changed file is sent whole.
+
+    0 (the default) disables whole-file context. An invalid or negative value also disables it.
+    """
+    value = get_settings().get("config.full_file_context_max_lines", 0)
+    if isinstance(value, bool):
+        get_logger().warning(f"full_file_context_max_lines is not a number ({value!r}), using 0")
+        return 0
+    try:
+        value = int(value)
+    except (TypeError, ValueError, OverflowError):
+        get_logger().warning(f"full_file_context_max_lines is not a number ({value!r}), using 0")
+        return 0
+    return max(value, 0)
+
+
+def _count_lines(text) -> int:
+    text = decode_if_bytes(text)
+    return text.count("\n") + (not text.endswith("\n"))
+
+
+def _whole_file_context_lines(base_file, head_file, max_lines: int) -> int:
+    """Return the context size that extends every hunk to the whole file, or 0 when the file does not qualify.
+
+    A file qualifies when both its base and head versions are known and have at most ``max_lines`` lines.
+    Added and deleted files do not qualify: their patch already carries the whole file.
+    """
+    if max_lines <= 0 or not base_file or not head_file:
+        return 0
+    longest = max(_count_lines(base_file), _count_lines(head_file))
+    return longest if longest <= max_lines else 0
+
+
 def get_pr_diff(git_provider: GitProvider, token_handler: TokenHandler,
                 model: str,
                 add_line_numbers_to_hunks: bool = False,
@@ -280,13 +315,25 @@ def get_pr_diff(git_provider: GitProvider, token_handler: TokenHandler,
         except Exception:
             pass
 
+    full_file_max_lines = 0 if disable_extra_lines else get_full_file_context_max_lines()
+
+    def _generate_extended_diff(whole_file_max_lines: int):
+        return pr_generate_extended_diff(
+            pr_languages, token_handler, add_line_numbers_to_hunks,
+            patch_extra_lines_before=PATCH_EXTRA_LINES_BEFORE, patch_extra_lines_after=PATCH_EXTRA_LINES_AFTER,
+            # Retain per-file counts when filtered-file metadata may force repacking.
+            skip_file_tokens_below=None if filtered_files and not defer_file_notices else soft_token_budget,
+            overflow_token_budget=soft_token_budget,
+            full_file_max_lines=whole_file_max_lines)
+
     # generate a standard diff string, with patch extension
-    patches_extended, total_tokens, patches_extended_tokens = pr_generate_extended_diff(
-        pr_languages, token_handler, add_line_numbers_to_hunks,
-        patch_extra_lines_before=PATCH_EXTRA_LINES_BEFORE, patch_extra_lines_after=PATCH_EXTRA_LINES_AFTER,
-        # Retain per-file counts when filtered-file metadata may force repacking.
-        skip_file_tokens_below=None if filtered_files and not defer_file_notices else soft_token_budget,
-        overflow_token_budget=soft_token_budget)
+    patches_extended, total_tokens, patches_extended_tokens = _generate_extended_diff(full_file_max_lines)
+    if full_file_max_lines and total_tokens - token_handler.prompt_tokens >= soft_token_budget:
+        # Whole files do not fit: fall back to the regular extension before resorting to compression.
+        get_logger().info(f"Tokens: {total_tokens} with whole-file context, over the budget; "
+                          f"retrying with the regular patch extension.")
+        del patches_extended
+        patches_extended, total_tokens, patches_extended_tokens = _generate_extended_diff(0)
 
     # Return early only when no files produced a patch (as opposed to patches released on overflow).
     if not patches_extended and not patches_extended_tokens:
@@ -679,8 +726,12 @@ def pr_generate_extended_diff(pr_languages: list,
                               patch_extra_lines_after: int = 0,
                               deleted_files: list | None = None,
                               *, skip_file_tokens_below: int | None = None,
-                              overflow_token_budget: int | None = None) -> tuple[list, int, list]:
+                              overflow_token_budget: int | None = None,
+                              full_file_max_lines: int = 0) -> tuple[list, int, list]:
     """Render patches; optionally skip per-file counts below a diff-only token threshold.
+
+    A modified file of at most ``full_file_max_lines`` lines is extended to the whole file instead of
+    ``patch_extra_lines_before`` / ``patch_extra_lines_after`` (0 disables this).
 
     Leave file.tokens unchanged and return an empty per-patch count list when skipping.
     When ``overflow_token_budget`` is provided, switch to streaming per-file counting and
@@ -729,10 +780,17 @@ def pr_generate_extended_diff(pr_languages: list,
                         deleted_files.append(file.filename)
                         continue
 
-                # extend each patch with extra lines of context
-                extended_patch = extend_patch(original_file_content_str, patch,
-                                              patch_extra_lines_before, patch_extra_lines_after, file.filename,
-                                              new_file_str=new_file_content_str)
+                # extend each patch with extra lines of context, or to the whole file when it is small enough
+                whole_file_lines = _whole_file_context_lines(original_file_content_str, new_file_content_str,
+                                                             full_file_max_lines)
+                if whole_file_lines:
+                    extended_patch = extend_patch(original_file_content_str, patch,
+                                                  whole_file_lines, whole_file_lines, file.filename,
+                                                  new_file_str=new_file_content_str, allow_dynamic_context=False)
+                else:
+                    extended_patch = extend_patch(original_file_content_str, patch,
+                                                  patch_extra_lines_before, patch_extra_lines_after, file.filename,
+                                                  new_file_str=new_file_content_str)
                 if not extended_patch:
                     get_logger().warning(f"Failed to extend patch for file: {file.filename}")
                     continue
@@ -1151,15 +1209,30 @@ def get_pr_multi_diffs(git_provider: GitProvider,
     PATCH_EXTRA_LINES_BEFORE = cap_and_log_extra_lines(PATCH_EXTRA_LINES_BEFORE, "before")
     PATCH_EXTRA_LINES_AFTER = cap_and_log_extra_lines(PATCH_EXTRA_LINES_AFTER, "after")
 
+    full_file_max_lines = get_full_file_context_max_lines()
+    deleted_files_before = len(deleted_files) if deleted_files is not None else 0
+
+    def _generate_extended_diff(whole_file_max_lines: int):
+        return pr_generate_extended_diff(
+            pr_languages, token_handler,
+            add_line_numbers_to_hunks=add_line_numbers,
+            patch_extra_lines_before=PATCH_EXTRA_LINES_BEFORE,
+            patch_extra_lines_after=PATCH_EXTRA_LINES_AFTER,
+            deleted_files=deleted_files,
+            skip_file_tokens_below=soft_token_budget,
+            overflow_token_budget=soft_token_budget,
+            full_file_max_lines=whole_file_max_lines)
+
     # First try a single run with the full diff and extended patch context.
-    patches_extended, total_tokens, patches_extended_tokens = pr_generate_extended_diff(
-        pr_languages, token_handler,
-        add_line_numbers_to_hunks=add_line_numbers,
-        patch_extra_lines_before=PATCH_EXTRA_LINES_BEFORE,
-        patch_extra_lines_after=PATCH_EXTRA_LINES_AFTER,
-        deleted_files=deleted_files,
-        skip_file_tokens_below=soft_token_budget,
-        overflow_token_budget=soft_token_budget)
+    patches_extended, total_tokens, patches_extended_tokens = _generate_extended_diff(full_file_max_lines)
+    if full_file_max_lines and total_tokens - token_handler.prompt_tokens >= soft_token_budget:
+        # Whole files do not fit: fall back to the regular extension before splitting the diff.
+        get_logger().info(f"Tokens: {total_tokens} with whole-file context, over the budget; "
+                          f"retrying with the regular patch extension.")
+        del patches_extended
+        if deleted_files is not None:
+            del deleted_files[deleted_files_before:]
+        patches_extended, total_tokens, patches_extended_tokens = _generate_extended_diff(0)
 
     # if we are under the limit, return the full diff
     if total_tokens - token_handler.prompt_tokens < soft_token_budget:
