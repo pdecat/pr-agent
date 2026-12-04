@@ -134,10 +134,13 @@ REPO_HOST_ONLY_KEYS_BY_SECTION = {
     # must not be able to remove or replace an operator's mandatory policy.
     # custom_comment_footer is operator text published under the bot's comments, so a
     # repository or comment must not be able to rewrite or remove it.
+    # repo_model_overrides is the operator's per-repository model choice, so a repository or
+    # comment must not be able to grant itself another model through it.
     "config": frozenset({
         "bot_display_name",
         "custom_comment_footer",
         "extra_config_url",
+        "repo_model_overrides",
         "description_issue_regex",
         "enable_auto_approval",
         "enable_custom_labels",
@@ -205,6 +208,7 @@ def should_skip_config_key(section: str, key: str, skip_keys=()) -> bool:
 CLI_HOST_ONLY_KEYS_BY_SECTION = {
     "config": frozenset({
         "add_user_to_requests",
+        "repo_model_overrides",
         "branch_issue_regex",
         "ai_timeout",
         "enable_custom_labels",

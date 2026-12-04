@@ -33,6 +33,7 @@ See [Configuration options](../usage-guide/configuration_options.md#global-confi
 | --- | --- | --- |
 | `model` | "gpt-6.1-sol" |  |
 | `fallback_models` | ["gpt-6-luna"] |  |
+| `repo_model_overrides` | {} | Host-only map of repository path or group prefix to model; the longest match wins. See docs/docs/usage-guide/changing_a_model.md |
 
 **CLI**
 

@@ -86,6 +86,27 @@ PR-Agent captures request settings and supported provider environment values per
 Process-wide routing fallbacks such as `litellm.api_base`, `litellm.api_version`, `litellm.organization`, `litellm.vertex_project`, and `litellm.vertex_location` can be rejected even when unchanged. Use the corresponding PR-Agent settings (`OPENAI.API_BASE`, `OPENAI.API_VERSION`, `OPENAI.ORG`, `VERTEXAI.VERTEX_PROJECT`, and `VERTEXAI.VERTEX_LOCATION`) or supported provider environment variables, and clear the corresponding LiteLLM globals even when they match the intended routing. Use `LITELLM.EXTRA_HEADERS` instead of `litellm.headers`.
 :::
 
+### Per-repository model
+
+A host serving many repositories can give some of them another model without letting any repository
+choose its own. `config.repo_model_overrides` maps a repository path, or a group or organization prefix,
+to a model. The longest entry that equals the repository path or one of its parent groups wins, and the
+match ignores case:
+
+```toml
+[config]
+repo_model_overrides = { "my-group/templates" = "litellm_proxy/gpt-6.2-sol", "other-group" = "o4-mini" }
+```
+
+As an environment variable, give it as a JSON object:
+`CONFIG__REPO_MODEL_OVERRIDES='{"my-group/templates": "litellm_proxy/gpt-6.2-sol"}'`.
+
+- It is host-only: a repository's `.pr_agent.toml` and comment arguments cannot set it.
+- It applies after the repository settings and after environment variables, so it also overrides a
+  `CONFIG__MODEL` set in the environment, for the matching repositories only.
+- A `--config.model=...` comment argument still wins for that one request.
+- It replaces `config.model` only: `fallback_models` and `reasoning_effort` stay the host's.
+
 ### OpenAI Flex Processing
 
 To reduce costs for non-urgent/background tasks, enable Flex Processing:

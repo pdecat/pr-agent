@@ -1,5 +1,6 @@
 import copy
 import itertools
+import json
 import math
 import os
 import posixpath
@@ -470,7 +471,67 @@ def apply_repo_settings(pr_url):
                     os.remove(repo_settings_file)
                 except Exception as e:
                     get_logger().error(f"Failed to remove temporary settings file {repo_settings_file}: {e}")
+    # After every repository layer and the env re-application, before comment arguments: a repository
+    # cannot pick its own model, but a /review --config.model=... comment still wins for that request.
+    _apply_repo_model_override(git_provider)
     return git_provider
+
+
+def _repo_model_overrides() -> dict[str, str]:
+    """Return host-only ``config.repo_model_overrides`` as ``{lowercase path: model}``.
+
+    The setting is a table, or a JSON or TOML inline-table string when it comes from an env var
+    (Dynaconf re-applies env values uncast). Invalid entries are skipped with a warning.
+    """
+    raw = get_settings().get("config.repo_model_overrides", None)
+    if not raw:
+        return {}
+    if isinstance(raw, str):
+        text = raw.strip()
+        try:
+            raw = json.loads(text)
+        except ValueError:
+            try:
+                raw = tomllib.loads(f"value = {text}")["value"]
+            except tomllib.TOMLDecodeError:
+                get_logger().warning("config.repo_model_overrides is not a table, a JSON object or a TOML "
+                                     "inline table; ignoring it")
+                return {}
+    if not isinstance(raw, dict):
+        get_logger().warning(f"config.repo_model_overrides must map paths to models, got {type(raw).__name__}")
+        return {}
+    overrides = {}
+    for path, model in raw.items():
+        key = str(path).strip().strip("/").lower()
+        if key and isinstance(model, str) and model.strip():
+            overrides[key] = model.strip()
+        else:
+            get_logger().warning(f"Ignoring config.repo_model_overrides entry {path!r}: needs a path and a model")
+    return overrides
+
+
+def _apply_repo_model_override(git_provider) -> None:
+    """Set ``config.model`` from ``config.repo_model_overrides`` for the PR's repository.
+
+    The longest entry equal to the repository path, or to one of its parent groups, wins.
+    """
+    overrides = _repo_model_overrides()
+    if not overrides:
+        return
+    try:
+        repo = str(git_provider.get_pr_identity().get("repo") or "")
+    except Exception as e:
+        get_logger().warning(f"Cannot resolve the repository for config.repo_model_overrides: {e}")
+        return
+    repo = repo.strip().strip("/").lower()
+    if not repo:
+        return
+    match = max((path for path in overrides if repo == path or repo.startswith(path + "/")), key=len, default=None)
+    if match is None:
+        return
+    model = overrides[match]
+    get_settings().set("config.model", model)
+    get_logger().info(f"Model set to {model} for {repo} by config.repo_model_overrides entry {match!r}")
 
 
 def _restore_per_directory_settings():
